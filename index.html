@@ -77,6 +77,21 @@ footer .wrap{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;
 .mail{font:800 clamp(1.4rem,3.5vw,2.2rem) var(--head);letter-spacing:-.03em;word-break:break-word}
 small{font-size:.9rem}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+
+/* In-page ebook reader */
+.reader{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;background:#ececec;color:#000}
+.rd-bar{display:flex;align-items:center;gap:16px;background:#000;color:#fff;padding:12px 20px;padding-top:calc(12px + env(safe-area-inset-top,0px))}
+.rd-bar :focus-visible{outline-color:#fff}
+.rd-close{background:#fff;color:#000;border:2px solid #fff;padding:8px 16px;border-radius:2px;cursor:pointer;font:600 .95rem var(--body);transition:background .2s,color .2s}
+.rd-close:hover{background:#000;color:#fff}
+.rd-title{flex:1;min-width:0;font:800 1.05rem var(--head);letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rd-page{font-size:.9rem;white-space:nowrap}
+.rd-scroll{position:relative;flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding:16px 12px 40px}
+.rd-pages{display:flex;flex-direction:column;align-items:center;gap:14px}
+.rd-pg{background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.18);max-width:100%}
+.rd-pg canvas{display:block;width:100%;height:auto}
+.rd-msg{text-align:center;margin:40px 12px}
+@media (max-width:560px){.rd-bar{gap:10px;padding-left:12px;padding-right:12px}.rd-page{display:none}}
 </style>
 </head>
 <body>
@@ -113,6 +128,18 @@ small{font-size:.9rem}
   <div><small>Ideas for a new ebook?</small><br><a class="mail" href="mailto:andyeatschickenbreast@gmail.com">andyeatschickenbreast@gmail.com</a></div>
   <small>© 2026 SimpleSolve. All ebooks are free to read.</small>
 </div></footer>
+
+<div class="reader" id="reader" role="dialog" aria-modal="true" aria-label="Ebook reader" hidden>
+  <div class="rd-bar">
+    <button class="rd-close" id="rdClose" type="button">Close</button>
+    <div class="rd-title" id="rdTitle"></div>
+    <div class="rd-page" id="rdPage" aria-live="polite"></div>
+  </div>
+  <div class="rd-scroll" id="rdScroll">
+    <div class="rd-pages" id="rdPages"></div>
+    <p class="rd-msg" id="rdMsg" hidden></p>
+  </div>
+</div>
 
 <script>
 // Edit these to change categories and ebooks. "link" is where each PDF is hosted.
@@ -209,6 +236,10 @@ function openCat(i, tile){
       a.innerHTML = "<span>SimpleSolve</span><b></b>";
       a.querySelector("b").textContent = b.title;
     }
+    a.addEventListener("click", function(e){
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault(); openReader(b, a);
+    });
     books.appendChild(a);
   });
   if (!c.books.length){ var p = document.createElement("p"); p.style.gridColumn = "1 / -1"; p.textContent = "Ebooks for this industry are coming soon."; books.appendChild(p); }
@@ -219,6 +250,113 @@ function openCat(i, tile){
 document.getElementById("back").addEventListener("click", function(){
   shelf.hidden = true; catsEl.hidden = false;
   if (last) last.focus({preventScroll:true});
+});
+
+// ---- In-page ebook reader (PDF.js renders each page of the PDF on the site) ----
+var readerEl = document.getElementById("reader"), rdScroll = document.getElementById("rdScroll"),
+    rdPages = document.getElementById("rdPages"), rdMsg = document.getElementById("rdMsg"),
+    rdTitle = document.getElementById("rdTitle"), rdPage = document.getElementById("rdPage"),
+    rdClose = document.getElementById("rdClose");
+var PDFJS_VER = "3.11.174", pdfLibPromise = null, rdDoc = null, rdToken = 0, rdKey = null,
+    rdOpener = null, rdWrap = [], rdRatio = 1.414, rdObs = null, rdTick = false, rdResizeTimer = null;
+
+function loadPdfJs(){
+  if (pdfLibPromise) return pdfLibPromise;
+  pdfLibPromise = new Promise(function(resolve, reject){
+    var base = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/" + PDFJS_VER + "/";
+    var sc = document.createElement("script");
+    sc.src = base + "pdf.min.js";
+    sc.onload = function(){ window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.js"; resolve(window.pdfjsLib); };
+    sc.onerror = function(){ pdfLibPromise = null; reject(new Error("pdf.js failed to load")); };
+    document.head.appendChild(sc);
+  });
+  return pdfLibPromise;
+}
+function rdWidth(){ return Math.max(240, Math.min(rdScroll.clientWidth - 24, 900)); }
+function rdSize(){
+  var width = rdWidth();
+  rdWrap.forEach(function(w){ w.innerHTML = ""; w.dataset.done = ""; w.style.width = width + "px"; w.style.height = (width * rdRatio) + "px"; });
+}
+function rdRender(w){
+  var doc = rdDoc, n = +w.dataset.n, width = rdWidth();
+  w.dataset.done = "1";
+  doc.getPage(n).then(function(page){
+    if (doc !== rdDoc || w.dataset.done !== "1") return;
+    var v1 = page.getViewport({scale: 1}), dpr = Math.min(window.devicePixelRatio || 1, 2),
+        vp = page.getViewport({scale: (width / v1.width) * dpr}), c = document.createElement("canvas");
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    w.style.height = (width * v1.height / v1.width) + "px";
+    return page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise.then(function(){
+      if (doc === rdDoc && w.dataset.done === "1") w.appendChild(c);
+      page.cleanup();
+    });
+  }).catch(function(){ w.dataset.done = ""; });
+}
+function rdObserve(){
+  if (rdObs) rdObs.disconnect();
+  rdObs = new IntersectionObserver(function(entries){
+    entries.forEach(function(e){
+      var w = e.target;
+      if (e.isIntersecting) { if (!w.dataset.done) rdRender(w); }
+      else if (w.dataset.done) { w.innerHTML = ""; w.dataset.done = ""; }
+    });
+  }, {root: rdScroll, rootMargin: "900px 0px"});
+  rdWrap.forEach(function(w){ rdObs.observe(w); });
+}
+function rdUpdatePage(){
+  rdTick = false;
+  if (!rdWrap.length) return;
+  var y = rdScroll.scrollTop + rdScroll.clientHeight / 3, cur = 1;
+  for (var i = 0; i < rdWrap.length; i++) { if (rdWrap[i].offsetTop <= y) cur = i + 1; else break; }
+  rdPage.textContent = "Page " + cur + " of " + rdWrap.length;
+  try { localStorage.setItem(rdKey, String(cur)); } catch (e) {}
+}
+function rdShowError(){
+  rdMsg.textContent = "Sorry, the reader could not load this ebook. Please refresh the page and try again.";
+  rdMsg.hidden = false;
+}
+function openReader(book, from){
+  var my = ++rdToken;
+  rdOpener = from; rdKey = "simplesolve-page:" + book.link;
+  rdTitle.textContent = book.title; rdPage.textContent = "";
+  rdPages.innerHTML = ""; rdWrap = [];
+  rdMsg.textContent = "Loading the ebook\u2026"; rdMsg.hidden = false;
+  readerEl.hidden = false; document.body.style.overflow = "hidden"; rdScroll.scrollTop = 0; rdClose.focus();
+  loadPdfJs().then(function(lib){ return lib.getDocument({url: book.link}).promise; })
+  .then(function(doc){
+    if (my !== rdToken) { doc.destroy(); return; }
+    rdDoc = doc;
+    return doc.getPage(1).then(function(p1){
+      if (my !== rdToken) return;
+      var v = p1.getViewport({scale: 1}); rdRatio = v.height / v.width;
+      rdMsg.hidden = true;
+      for (var i = 1; i <= doc.numPages; i++) {
+        var w = document.createElement("div"); w.className = "rd-pg"; w.dataset.n = i;
+        rdPages.appendChild(w); rdWrap.push(w);
+      }
+      rdSize(); rdObserve();
+      var saved = 0; try { saved = parseInt(localStorage.getItem(rdKey), 10) || 0; } catch (e) {}
+      if (saved > 1 && saved <= rdWrap.length) rdScroll.scrollTop = rdWrap[saved - 1].offsetTop - 12;
+      rdUpdatePage();
+    });
+  })
+  .catch(function(){ if (my === rdToken) rdShowError(); });
+}
+function closeReader(){
+  rdToken++;
+  readerEl.hidden = true; document.body.style.overflow = "";
+  if (rdObs) { rdObs.disconnect(); rdObs = null; }
+  if (rdDoc) { rdDoc.destroy(); rdDoc = null; }
+  rdWrap = []; rdPages.innerHTML = "";
+  if (rdOpener) rdOpener.focus();
+}
+rdClose.addEventListener("click", closeReader);
+document.addEventListener("keydown", function(e){ if (e.key === "Escape" && !readerEl.hidden) closeReader(); });
+rdScroll.addEventListener("scroll", function(){ if (!rdTick) { rdTick = true; requestAnimationFrame(rdUpdatePage); } });
+window.addEventListener("resize", function(){
+  if (readerEl.hidden || !rdWrap.length) return;
+  clearTimeout(rdResizeTimer);
+  rdResizeTimer = setTimeout(function(){ rdSize(); rdObserve(); }, 200);
 });
 </script>
 </body>
